@@ -463,19 +463,31 @@ class DiskBitrixStorageAdapter
 
     protected function normalizeDate($value): string
     {
-        if ($value instanceof \Bitrix\Main\Type\DateTime) {
-            return $value->format('Y-m-d H:i:s');
+        if ($value instanceof \Bitrix\Main\Type\DateTime || $value instanceof \DateTimeInterface) {
+            // Preserve the instant without changing the original Bitrix object.
+            $date = new \DateTimeImmutable('@' . $value->getTimestamp());
+        } elseif (is_string($value)) {
+            $raw = trim($value);
+            if (!preg_match('/^(?:\d{4}-\d{2}-\d{2}|\d{2}\.\d{2}\.\d{4})[ T]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?$/i', $raw)) {
+                return $value;
+            }
+
+            try {
+                // Legacy Disk timestamps without an offset are in UTC.
+                $date = new \DateTimeImmutable($raw, new \DateTimeZone('UTC'));
+                $errors = \DateTimeImmutable::getLastErrors();
+                if ($errors && $errors['warning_count'] > 0) {
+                    return $value;
+                }
+            } catch (\Exception $e) {
+                return $value;
+            }
+        } else {
+            return '';
         }
 
-        if ($value instanceof \DateTimeInterface) {
-            return $value->format('Y-m-d H:i:s');
-        }
-
-        if (is_string($value)) {
-            return $value;
-        }
-
-        return '';
+        // Keep one sortable time zone and include the offset for the browser.
+        return $date->setTimezone(new \DateTimeZone('Europe/Moscow'))->format('Y-m-d H:i:sP');
     }
 
     public function isFolderInsideRoot($arg1, $arg2, $arg3 = null): bool
