@@ -726,11 +726,12 @@ function fillDiskForm(props) {
     }
 
     if (diskMaxFileSizeInput) {
-        diskMaxFileSizeInput.value = props.maxFileSize || 52428800;
+        diskMaxFileSizeInput.value = Number(props.maxFileSize == null ? 52428800 : props.maxFileSize) / 1048576;
     }
 
     if (diskAllowedExtensionsInput) {
-        diskAllowedExtensionsInput.value = Array.isArray(props.allowedExtensions) ? props.allowedExtensions.join(' ') : '';
+        diskAllowedExtensionsInput.value = Array.isArray(props.allowedExtensions)
+            ? props.allowedExtensions.join(' ') : String(props.allowedExtensions || '');
     }
 
     var checks = {
@@ -843,10 +844,11 @@ function collectDiskBlockProps(block) {
         rootFolderId: oldProps.rootFolderId || null,
         viewMode: getInputValue('diskViewModeInput') || 'table',
         permissionMode: getInputValue('diskPermissionModeInput') || 'inherit_site',
-        maxFileSize: Number(getInputValue('diskMaxFileSizeInput') || 0),
+        maxFileSize: Math.round(Math.max(0, Number(getInputValue('diskMaxFileSizeInput') || 0)) * 1048576),
         allowedExtensions: String(getInputValue('diskAllowedExtensionsInput') || '')
             .trim()
-            .split(/\s+/)
+            .split(/[\s,;]+/)
+            .map(function (ext) { return ext.toLowerCase().replace(/^\*?\.+/, ''); })
             .filter(Boolean),
         allowUpload: getChecked('diskAllowUploadInput'),
         allowCreateFolder: getChecked('diskAllowCreateFolderInput'),

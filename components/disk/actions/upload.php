@@ -1,5 +1,6 @@
 <?php
 
+DiskUpload::checkRequestSize();
 DiskCsrf::validateFromRequest();
 
 $currentUserId = DiskCurrentUser::requireId();
@@ -34,43 +35,7 @@ DiskValidator::assertCan($permissions, 'canView');
 
 sb_disk_release_session_lock();
 
-$files = $_FILES['files'] ?? null;
-if (!$files) {
-    throw new RuntimeException('NO_FILES');
-}
-
-$normalizedFiles = [];
-$count = is_array($files['name']) ? count($files['name']) : 0;
-
-for ($i = 0; $i < $count; $i++) {
-    $normalizedFiles[] = [
-        'name' => $files['name'][$i],
-        'type' => $files['type'][$i],
-        'tmp_name' => $files['tmp_name'][$i],
-        'error' => $files['error'][$i],
-        'size' => $files['size'][$i],
-    ];
-}
-
-$allowedExtensions = $settings['allowedExtensions'] ?? [];
-$maxFileSize = (int)($settings['maxFileSize'] ?? 0);
-
-foreach ($normalizedFiles as $file) {
-    if ((int)$file['error'] !== UPLOAD_ERR_OK) {
-        throw new RuntimeException('UPLOAD_ERROR');
-    }
-
-    if ($maxFileSize > 0 && (int)$file['size'] > $maxFileSize) {
-        throw new RuntimeException('FILE_TOO_LARGE');
-    }
-
-    if (!empty($allowedExtensions)) {
-        $ext = strtolower(pathinfo((string)$file['name'], PATHINFO_EXTENSION));
-        if (!in_array($ext, $allowedExtensions, true)) {
-            throw new RuntimeException('EXTENSION_NOT_ALLOWED');
-        }
-    }
-}
+$normalizedFiles = DiskUpload::prepare($_FILES['files'] ?? [], $settings);
 
 $adapter = new DiskBitrixStorageAdapter($context->currentUserId);
 $result = $adapter->uploadFiles($context, $currentFolderId, $normalizedFiles, $settings);

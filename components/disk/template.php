@@ -229,21 +229,22 @@ $initialStateJson = disk_h(json_encode($arResult['INITIAL_STATE'], JSON_UNESCAPE
                                         <div class="sb-disk-form__field">
                                             <label class="sb-disk-form__label">Максимальный размер файла</label>
                                             <div class="sb-disk-settings-native__input-unit">
-                                                <input type="number" class="sb-disk-form__input" name="maxFileSizeMb" min="1" max="2048" step="1">
+                                                <input type="number" class="sb-disk-form__input" name="maxFileSizeMb" min="0" max="2048" step="any">
                                                 <span>МБ</span>
                                             </div>
-                                            <div class="sb-disk-form__hint">Лимит одного файла.</div>
+                                            <div class="sb-disk-form__hint">Лимит одного файла. При 0 действуют только ограничения сервера.</div>
                                         </div>
 
                                         <div class="sb-disk-form__field sb-disk-settings-native__field--full">
                                             <label class="sb-disk-form__label">Допустимые расширения</label>
-                                            <input type="text" class="sb-disk-form__input" name="allowedExtensions" placeholder="pdf doc docx xls xlsx png jpg">
+                                            <input type="text" class="sb-disk-form__input" name="allowedExtensions" placeholder="pdf doc docx xls xlsx png jpg jpeg">
                                             <div class="sb-disk-settings-native__preset-row">
                                                 <button type="button" data-extension-preset="documents">Документы</button>
                                                 <button type="button" data-extension-preset="images">Изображения</button>
                                                 <button type="button" data-extension-preset="all">Документы + изображения</button>
+                                                <button type="button" data-extension-preset="append-images">Добавить изображения к списку</button>
                                             </div>
-                                            <div class="sb-disk-form__hint">Можно вводить через пробел, запятую или точку с запятой.</div>
+                                            <div class="sb-disk-form__hint">Разделители: пробел, запятая или точка с запятой. Пустое поле — без ограничений блока по расширениям.</div>
                                         </div>
                                     </div>
                                 </div>

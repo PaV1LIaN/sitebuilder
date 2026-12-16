@@ -249,19 +249,29 @@
         try {
             json = JSON.parse(text);
         } catch (e) {
-            reject(new Error('UPLOAD_BAD_RESPONSE'));
+            var message = 'Сервер не подтвердил загрузку. Обновите список файлов.';
+            if (xhr.status === 413) {
+                message = 'Сервер отклонил файл из-за размера. Выберите файл меньшего размера.';
+            } else if (xhr.status === 401 || xhr.status === 403 || /\/login\.php(?:[?#]|$)/.test(xhr.responseURL || '')) {
+                message = 'Нет доступа. Обновите страницу и проверьте, что вы вошли в портал.';
+            }
+            reject(new Error(message));
             return;
         }
 
+        if (xhr.status < 200 || xhr.status >= 300 || !json || !json.ok) {
+            reject(new Error((json && json.message) || 'Сервер не подтвердил загрузку файла.'));
+            return;
+        }
         resolve(json);
         });
 
         xhr.addEventListener('error', function () {
-        reject(new Error('UPLOAD_NETWORK_ERROR'));
+        reject(new Error('Связь с сервером прервалась. Проверьте список файлов перед повторной загрузкой.'));
         });
 
         xhr.addEventListener('abort', function () {
-        reject(new Error('UPLOAD_ABORTED'));
+        reject(new Error('Загрузка прервана.'));
         });
 
         xhr.send(formData);
@@ -327,6 +337,7 @@
       }
 
       this.state.currentFolderId = folderId;
+      this.state.error = null;
       this.state.page = 1;
       this.state.items = Array.isArray(res.data.items) ? res.data.items : [];
       this.state.breadcrumbs = Array.isArray(res.data.breadcrumbs) ? res.data.breadcrumbs : [];
@@ -924,9 +935,12 @@
 
     var historyName = this.buildHistoryFileName(oldName);
 
-    await this.renameDiskItem(existingItem, historyName);
-
-    existingItem.name = historyName;
+    var renamed = await this.renameDiskItem(existingItem, historyName);
+    var saved = renamed.data && renamed.data.item;
+    if (!saved || !this.isHistoryItem(saved)) {
+      throw new Error('Не удалось перенести предыдущую версию в историю. Выберите другое имя.');
+    }
+    existingItem.name = saved.name;
   };
 
   /* =========================================================
@@ -1263,6 +1277,7 @@
     DiskComponent.prototype.showUploadStatusModal = function (files) {
     files = Array.prototype.slice.call(files || []);
 
+    clearTimeout(this.uploadCloseTimer);
     var modal = this.ensureUploadStatusModal();
     var subtitle = modal.querySelector('[data-upload-status-subtitle]');
     var message = modal.querySelector('[data-upload-status-message]');
@@ -1300,7 +1315,8 @@
         list.innerHTML = files.map(function (file) {
         return ''
             + '<div class="sb-disk-upload-file">'
-            + '  <div class="sb-disk-upload-file__name">' + escapeHtml(file.name || 'file') + '</div>'
+            + '  <div style="min-width:0;overflow-wrap:anywhere"><div class="sb-disk-upload-file__name">' + escapeHtml(file.name || 'file') + '</div>'
+            + '  <div data-upload-file-status style="font-size:13px;white-space:normal"></div></div>'
             + '  <div class="sb-disk-upload-file__size">' + escapeHtml(formatBytes(file.size || 0)) + '</div>'
             + '</div>';
         }).join('');
@@ -1375,7 +1391,7 @@
         bar.style.width = '100%';
         }
 
-        setTimeout(function () {
+        this.uploadCloseTimer = setTimeout(function () {
         modal.hidden = true;
         }, 900);
     } else if (closeBtn) {
@@ -1765,104 +1781,128 @@
         this.root.classList.toggle('is-dragover', !!active);
         };
 
-        DiskComponent.prototype.uploadFiles = async function (files) {
-            files = Array.prototype.slice.call(files || []);
+  DiskComponent.prototype.uploadFiles = async function (files) {
+    files = Array.prototype.slice.call(files || []).filter(function (file) {
+      return file && file.name;
+    });
 
-            if (!files.length) {
-                return;
-            }
+    if (!files.length || this.uploading) {
+      return;
+    }
+    if (!this.state.permissions.canUpload) {
+      alert('У вас нет прав на загрузку файлов');
+      return;
+    }
 
-            if (!this.state.permissions.canUpload) {
-                alert('У вас нет прав на загрузку файлов');
-                return;
-            }
+    var self = this;
+    var folderId = this.state.currentFolderId;
+    var queue = [];
+    var completed = 0;
+    var uploaded = 0;
+    this.uploading = true;
 
-            var preparedFiles = [];
+    try {
+      // До отправки не переименовываем существующие файлы в папке.
+      for (var i = 0; i < files.length; i++) {
+        var file = files[i];
+        var existing = this.findExistingFileByName(file.name);
+        if (existing) {
+          var decision = await this.askDuplicateUploadAction(file, existing);
+          if (!decision || decision.action === 'cancel') {
+            continue;
+          }
+          if (decision.action === 'rename') {
+            file = this.makeRenamedFile(file, decision.name);
+            existing = null;
+          }
+        }
+        queue.push({ file: file, replace: existing });
+      }
 
+      if (!queue.length) {
+        return;
+      }
+
+      var total = queue.reduce(function (sum, entry) { return sum + entry.file.size; }, 0);
+      this.showUploadStatusModal(queue.map(function (entry) { return entry.file; }));
+      var statuses = this.uploadStatusModal.querySelectorAll('[data-upload-file-status]');
+
+      // Каждая фотография имеет собственный запрос и результат. Ошибка одной
+      // не отменяет остальные, а post_max_size применяется к одному файлу.
+      for (var index = 0; index < queue.length; index++) {
+        var entry = queue[index];
+        var current = entry.file;
+        var status = statuses[index];
+        var oldName = entry.replace && entry.replace.name;
+        var archived = false;
+        var label = 'Загружаю файл ' + (index + 1) + ' из ' + queue.length;
+        status.textContent = 'Загрузка…';
+        try {
+          var formData = new FormData();
+          formData.append('siteId', this.state.siteId);
+          formData.append('pageId', this.state.pageId);
+          formData.append('blockId', this.state.blockId);
+          formData.append('currentFolderId', folderId);
+          formData.append('sessid', this.getSessid());
+          formData.append('files[]', current);
+
+          if (entry.replace) {
+            await this.archiveExistingFileToHistory(entry.replace);
+            archived = true;
+          }
+          var res = await this.apiUploadWithProgress('upload', formData, function (progress) {
+            var loaded = completed + Math.round(current.size * progress.loaded / progress.total);
+            self.updateUploadStatusModal({
+              loaded: loaded, total: total,
+              percent: total ? Math.min(99, Math.round(100 * loaded / total)) : 0,
+              message: label
+            });
+          });
+          if (!res.data || !Array.isArray(res.data.uploadResult) || res.data.uploadResult.length !== 1) {
+            throw new Error('Сервер не подтвердил сохранение. Проверьте список файлов.');
+          }
+          uploaded++;
+          status.textContent = 'Загружен';
+          status.style.color = '#15803d';
+        } catch (err) {
+          var message = err.message || 'Ошибка загрузки';
+          if (archived) {
             try {
-                for (var i = 0; i < files.length; i++) {
-                var file = files[i];
-
-                if (!file || !file.name) {
-                    continue;
-                }
-
-                var existingItem = this.findExistingFileByName(file.name);
-
-                if (!existingItem) {
-                    preparedFiles.push(file);
-                    continue;
-                }
-
-                var decision = await this.askDuplicateUploadAction(file, existingItem);
-
-                if (!decision || decision.action === 'cancel') {
-                    continue;
-                }
-
-                if (decision.action === 'replace') {
-                    await this.archiveExistingFileToHistory(existingItem);
-
-                    preparedFiles.push(file);
-                    continue;
-                }
-
-                if (decision.action === 'rename') {
-                    preparedFiles.push(this.makeRenamedFile(file, decision.name));
-                }
-                }
-
-                if (!preparedFiles.length) {
-                return;
-                }
-
-                this.showUploadStatusModal(preparedFiles);
-
-                var formData = new FormData();
-
-                formData.append('siteId', this.state.siteId);
-                formData.append('pageId', this.state.pageId);
-                formData.append('blockId', this.state.blockId);
-                formData.append('currentFolderId', this.state.currentFolderId);
-                formData.append('sessid', this.getSessid());
-
-                preparedFiles.forEach(function (file) {
-                formData.append('files[]', file);
-                });
-
-                var self = this;
-
-                var res = await this.apiUploadWithProgress('upload', formData, function (progress) {
-                self.updateUploadStatusModal({
-                    loaded: progress.loaded,
-                    total: progress.total,
-                    percent: progress.percent,
-                    message: 'Загружаю файлы...'
-                });
-                });
-
-                if (!res || !res.ok) {
-                this.finishUploadStatusModal(false, (res && (res.message || res.error)) || 'Ошибка загрузки');
-                return;
-                }
-
-                this.updateUploadStatusModal({
-                loaded: 1,
-                total: 1,
-                percent: 100,
-                message: 'Загрузка завершена. Обновляю список...'
-                });
-
-                await this.loadFolder(this.state.currentFolderId);
-
-                this.finishUploadStatusModal(true, 'Загрузка завершена');
-            } catch (err) {
-                console.error(err);
-
-                this.finishUploadStatusModal(false, err && err.message ? err.message : 'Ошибка загрузки');
+              var restored = await this.renameDiskItem(entry.replace, oldName);
+              if (!restored.data || !restored.data.item || restored.data.item.name !== oldName) {
+                throw new Error('RESTORE_FAILED');
+              }
+              entry.replace.name = oldName;
+            } catch (restoreError) {
+              message += ' Проверьте предыдущую версию в истории файла.';
             }
-            };
+          }
+          status.textContent = message;
+          status.style.color = '#b91c1c';
+        }
+        completed += current.size;
+      }
 
+      if (this.state.currentFolderId === folderId) {
+        await this.loadFolder(folderId);
+      }
+      var success = uploaded === queue.length;
+      var summary = success ? 'Загрузка завершена' : 'Загружено: ' + uploaded + ' из ' + queue.length;
+      this.updateUploadStatusModal({
+        loaded: completed, total: total, percent: 100, message: summary
+      });
+      if (this.state.error) {
+        summary += '. Список не обновился. Нажмите «Обновить».';
+        success = false;
+      }
+      this.finishUploadStatusModal(success, summary);
+    } catch (err) {
+      this.showUploadStatusModal(files);
+      this.finishUploadStatusModal(false, err.message || 'Ошибка загрузки');
+    } finally {
+      this.uploading = false;
+    }
+  };
 
   DiskComponent.prototype.bindStaticEvents = function () {
     var self = this;
@@ -3554,6 +3594,19 @@
       return;
     }
 
+    if (preset === 'append-images') {
+      var current = input.value.toLowerCase().split(/[\s,;]+/).map(function (value) {
+        return value.replace(/^\*?\.+/, '');
+      }).filter(Boolean);
+      if (!current.length) {
+        this.setSettingsMessage('Список пуст: блок уже допускает любые расширения.');
+        return;
+      }
+      input.value = Array.from(new Set(current.concat(['jpg', 'jpeg', 'png', 'gif', 'webp']))).join(' ');
+      this.setSettingsMessage('Расширения изображений добавлены. Нажмите «Сохранить».');
+      return;
+    }
+
     var values = {
       documents: 'pdf doc docx xls xlsx ppt pptx',
       images: 'jpg jpeg png gif webp',
@@ -3646,7 +3699,7 @@
     setFormValue(form, 'viewMode', settings.viewMode || 'table');
     setFormValue(form, 'defaultSort', settings.defaultSort || 'updatedAt');
     setFormValue(form, 'defaultSortDirection', settings.defaultSortDirection || 'desc');
-    setFormValue(form, 'maxFileSizeMb', Math.max(1, Math.round((Number(settings.maxFileSize || 52428800) / 1048576) * 100) / 100));
+    setFormValue(form, 'maxFileSizeMb', Number(settings.maxFileSize == null ? 52428800 : settings.maxFileSize) / 1048576);
     setFormValue(form, 'permissionMode', settings.permissionMode || 'inherit_site');
 
     var extValue = Array.isArray(settings.allowedExtensions)
@@ -3812,11 +3865,11 @@
       viewMode: getFormValue(form, 'viewMode'),
       defaultSort: getFormValue(form, 'defaultSort'),
       defaultSortDirection: getFormValue(form, 'defaultSortDirection'),
-      maxFileSize: Math.round(Math.max(1, Number(getFormValue(form, 'maxFileSizeMb') || 50)) * 1048576),
+      maxFileSize: Math.round(Math.max(0, Number(getFormValue(form, 'maxFileSizeMb') || 50)) * 1048576),
       allowedExtensions: String(getFormValue(form, 'allowedExtensions') || '')
         .trim()
         .split(/[\s,;]+/)
-        .map(function (value) { return String(value || '').toLowerCase().replace(/^\.+/, ''); })
+        .map(function (value) { return String(value || '').toLowerCase().replace(/^\*?\.+/, ''); })
         .filter(Boolean),
       permissionMode: getFormValue(form, 'permissionMode'),
       allowUpload: getFormCheckbox(form, 'allowUpload'),
