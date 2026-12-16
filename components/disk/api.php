@@ -38,7 +38,7 @@ if (!function_exists('sb_disk_force_json_error')) {
     }
 }
 
-register_shutdown_function(static function () use ($sbDiskShouldBuffer) {
+register_shutdown_function(static function () use ($sbDiskShouldBuffer, $action) {
     if (!$sbDiskShouldBuffer) {
         return;
     }
@@ -59,6 +59,10 @@ register_shutdown_function(static function () use ($sbDiskShouldBuffer) {
 
     if (!in_array((int)$error['type'], $fatalTypes, true)) {
         return;
+    }
+
+    if ($action === 'upload') {
+        sb_disk_force_json_error('UPLOAD_FAILED', 'Сервер не смог обработать файл. Сообщите администратору.');
     }
 
     sb_disk_force_json_error(
@@ -279,6 +283,7 @@ try {
             break;
 
         case 'upload':
+            require_once __DIR__ . '/lib/DiskUpload.php';
             require __DIR__ . '/actions/upload.php';
             break;
 
@@ -388,6 +393,10 @@ try {
         $e->getFile(),
         $e->getLine()
     ));
+
+    if ($action === 'upload' && class_exists(DiskUpload::class, false)) {
+        DiskUpload::reportError($e, $settings ?? []);
+    }
 
     http_response_code(500);
     DiskResponse::error(

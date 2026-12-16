@@ -199,15 +199,35 @@ class DiskSitebuilderBridge
         }
     }
 
+    // В старых блоках редактор сохранял, например, [".JPG,", "PNG;JPEG"].
+    // Одинаковая обработка при чтении, показе настроек и их сохранении.
+    public static function normalizeExtensions(mixed $raw): array
+    {
+        $extensions = [];
+        foreach (is_array($raw) ? $raw : [$raw] as $entry) {
+            if (!is_string($entry) && !is_int($entry)) {
+                continue;
+            }
+            foreach (preg_split('/[\s,;]+/u', (string)$entry, -1, PREG_SPLIT_NO_EMPTY) ?: [] as $part) {
+                $ext = mb_strtolower(preg_replace('/^\*?\.+/', '', $part));
+                if ($ext !== '' && !in_array($ext, $extensions, true)) {
+                    $extensions[] = $ext;
+                }
+            }
+        }
+
+        return $extensions;
+    }
+
     public static function normalizeDiskProps(array $props): array
     {
         return [
             'title' => trim((string)($props['title'] ?? 'Файлы')),
-            'rootMode' => in_array((string)($props['rootMode'] ?? 'site'), ['site', 'block'], true)
+            'rootMode' => in_array(($props['rootMode'] ?? null), ['site', 'block'], true)
                 ? (string)$props['rootMode']
                 : 'site',
             'rootFolderId' => !empty($props['rootFolderId']) ? (int)$props['rootFolderId'] : null,
-            'viewMode' => in_array((string)($props['viewMode'] ?? 'table'), ['table', 'grid'], true)
+            'viewMode' => in_array(($props['viewMode'] ?? null), ['table', 'grid'], true)
                 ? (string)$props['viewMode']
                 : 'table',
             'allowUpload' => !array_key_exists('allowUpload', $props) || !empty($props['allowUpload']),
@@ -219,9 +239,9 @@ class DiskSitebuilderBridge
             'showBreadcrumbs' => !array_key_exists('showBreadcrumbs', $props) || !empty($props['showBreadcrumbs']),
             'defaultSort' => trim((string)($props['defaultSort'] ?? 'updatedAt')),
             'defaultSortDirection' => strtolower((string)($props['defaultSortDirection'] ?? 'desc')) === 'asc' ? 'asc' : 'desc',
-            'allowedExtensions' => is_array($props['allowedExtensions'] ?? null) ? array_values($props['allowedExtensions']) : [],
+            'allowedExtensions' => self::normalizeExtensions($props['allowedExtensions'] ?? []),
             'maxFileSize' => max(0, (int)($props['maxFileSize'] ?? 52428800)),
-            'permissionMode' => in_array((string)($props['permissionMode'] ?? 'inherit_site'), ['inherit_site', 'custom', 'bitrix_disk'], true)
+            'permissionMode' => in_array(($props['permissionMode'] ?? null), ['inherit_site', 'custom', 'bitrix_disk'], true)
                 ? (string)$props['permissionMode']
                 : 'inherit_site',
             'useSiteRootFallback' => !array_key_exists('useSiteRootFallback', $props) || !empty($props['useSiteRootFallback']),

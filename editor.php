@@ -790,13 +790,13 @@ $canManagePageAccess = $USER->IsAdmin()
                             </div>
 
                             <div class="sb-field" style="margin-top:12px;">
-                                <label for="diskMaxFileSizeInput">Максимальный размер файла</label>
-                                <input class="sb-input" type="number" id="diskMaxFileSizeInput" min="0">
+                                <label for="diskMaxFileSizeInput">Максимальный размер файла, МБ (0 — без лимита блока)</label>
+                                <input class="sb-input" type="number" id="diskMaxFileSizeInput" min="0" step="any">
                             </div>
 
                             <div class="sb-field" style="margin-top:12px;">
                                 <label for="diskAllowedExtensionsInput">Разрешенные расширения</label>
-                                <input class="sb-input" type="text" id="diskAllowedExtensionsInput" placeholder="pdf docx xlsx png jpg">
+                                <input class="sb-input" type="text" id="diskAllowedExtensionsInput" placeholder="pdf docx xlsx png jpg jpeg">
                             </div>
 
                             <div class="sb-form-row" style="margin-top:12px;">
@@ -1163,7 +1163,7 @@ window.SB_EDITOR_CONFIG = {
 <script src="<?= htmlspecialchars($basePath, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?>/assets/admin/editor/10-sections.js?v=17"></script>
 <script src="<?= htmlspecialchars($basePath, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?>/assets/admin/editor/20-pages.js?v=23"></script>
 <script src="<?= htmlspecialchars($basePath, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?>/assets/admin/editor/25-visual-builder.js?v=24"></script>
-<script src="<?= htmlspecialchars($basePath, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?>/assets/admin/editor/30-blocks.js?v=17"></script>
+<script src="<?= htmlspecialchars($basePath, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?>/assets/admin/editor/30-blocks.js?v=18"></script>
 <script src="<?= htmlspecialchars($basePath, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?>/assets/admin/editor/32-visual-blocks.js?v=22"></script>
 <script src="<?= htmlspecialchars($basePath, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?>/assets/admin/editor/34-editor-ux.js?v=18"></script>
 <script src="<?= htmlspecialchars($basePath, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?>/assets/admin/editor/42-workspace-shell.js?v=1"></script>

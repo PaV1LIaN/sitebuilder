@@ -40,18 +40,6 @@ if (!is_array($settings)) {
     throw new RuntimeException('INVALID_SETTINGS_PAYLOAD');
 }
 
-$allowedExtensions = [];
-if (isset($settings['allowedExtensions'])) {
-    if (is_array($settings['allowedExtensions'])) {
-        $allowedExtensions = $settings['allowedExtensions'];
-    } else {
-        $raw = trim((string)$settings['allowedExtensions']);
-        if ($raw !== '') {
-            $allowedExtensions = preg_split('/[\s,;]+/u', $raw);
-        }
-    }
-}
-
 $rootFolderIdValue = null;
 if (array_key_exists('rootFolderId', $settings)) {
     $tmp = trim((string)$settings['rootFolderId']);
@@ -61,7 +49,7 @@ if (array_key_exists('rootFolderId', $settings)) {
 $normalized = [
     'title' => trim((string)($settings['title'] ?? 'Файлы')),
     'rootFolderId' => $rootFolderIdValue,
-    'viewMode' => in_array((string)($settings['viewMode'] ?? 'table'), ['table', 'grid'], true)
+    'viewMode' => in_array(($settings['viewMode'] ?? null), ['table', 'grid'], true)
         ? (string)$settings['viewMode']
         : 'table',
     'allowUpload' => disk_normalize_bool($settings['allowUpload'] ?? true),
@@ -73,11 +61,9 @@ $normalized = [
     'showBreadcrumbs' => disk_normalize_bool($settings['showBreadcrumbs'] ?? true),
     'defaultSort' => trim((string)($settings['defaultSort'] ?? 'updatedAt')),
     'defaultSortDirection' => strtolower((string)($settings['defaultSortDirection'] ?? 'desc')) === 'asc' ? 'asc' : 'desc',
-    'allowedExtensions' => array_values(array_filter(array_map(static function ($value) {
-        return strtolower(trim((string)$value));
-    }, $allowedExtensions))),
+    'allowedExtensions' => DiskSitebuilderBridge::normalizeExtensions($settings['allowedExtensions'] ?? []),
     'maxFileSize' => max(0, (int)($settings['maxFileSize'] ?? 52428800)),
-    'permissionMode' => in_array((string)($settings['permissionMode'] ?? 'inherit_site'), ['inherit_site', 'custom', 'bitrix_disk'], true)
+    'permissionMode' => in_array(($settings['permissionMode'] ?? null), ['inherit_site', 'custom', 'bitrix_disk'], true)
         ? (string)$settings['permissionMode']
         : 'inherit_site',
     'useSiteRootFallback' => disk_normalize_bool($settings['useSiteRootFallback'] ?? true),
