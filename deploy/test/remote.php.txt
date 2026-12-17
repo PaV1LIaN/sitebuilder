@@ -1,0 +1,295 @@
+<?php
+// This helper travels on stdin. It is not a web endpoint.
+if (PHP_SAPI !== 'cli' || PHP_OS_FAMILY !== 'Linux' || PHP_VERSION_ID < 80100) {
+    exit("ERROR: Linux with PHP CLI 8.1+ is required.\n");
+}
+umask(0077);
+set_error_handler(static function (int $level, string $msg): bool {
+    if (!(error_reporting() & $level)) return false;
+    throw new RuntimeException($msg);
+});
+
+function line(string $s): void { echo $s . "\n"; }
+function demand($ok, string $message): void {
+    if (!$ok) throw new RuntimeException($message);
+}
+function existsAt(string $p): bool {
+    clearstatcache(true, $p);
+    return is_link($p) || file_exists($p);
+}
+function signature(string $p): ?string {
+    if (!existsAt($p)) return null;
+    demand(is_file($p) && !is_link($p), "Not a regular file: $p");
+    $h = hash_file('sha256', $p);
+    demand($h !== false, "Cannot read: $p");
+    return $h;
+}
+function allowed(string $p): void {
+    demand(strlen($p) <= 400 && !preg_match('~(?:^|/)(?:\.{1,2}|node_modules|vendor|tests?|uploads?|storage|runtime|data|cache|backups?|logs?|config|deploy)(?:/|$)|//|(?:^|/)\.(?!section\.php$)|(?:^|/)(?:secrets?\.|credentials?\.|pg_master\.|phpinfo\.|test_api\.|opcache_reset\.)|\.local\.~i', $p), "Excluded path: $p");
+    demand(preg_match('~^(?:[A-Za-z0-9_-]+\.php|migrations/[A-Za-z0-9_-]+\.sql|(?:api|assets|components|lib|migrations|tools|views)/[A-Za-z0-9._/-]+\.(?:php|js|css|json|svg|png|jpe?g|gif|webp|ico|woff2?|ttf|webmanifest))$~D', $p), "Invalid target: $p");
+}
+// Validate every parent, including directories created by a previous release.
+function destination(string $root, string $rel, bool $create = false): string {
+    allowed($rel);
+    $parts = explode('/', $rel);
+    array_pop($parts);
+    $parent = $root;
+    foreach ($parts as $part) {
+        $path = "$parent/$part";
+        if (!existsAt($path)) {
+            demand(is_writable($parent), "Not writable: $parent");
+            if (!$create) break;
+            mkdir($path, 0755);
+            chmod($path, 0755);
+        }
+        demand(is_dir($path) && !is_link($path) && realpath($path) === $path, "Unsafe directory: $path");
+        $parent = $path;
+    }
+    demand(is_writable($parent), "No directory write access: $parent");
+    $file = "$root/$rel";
+    if (existsAt($file)) {
+        demand(!is_link($file) && is_file($file) && is_writable($file), "Not a writable file: $file");
+        demand(stat($file)['nlink'] === 1, "Hard-linked file: $file");
+        if (function_exists('posix_geteuid')) {
+            demand(posix_geteuid() === 0 || posix_geteuid() === fileowner($file),
+                "Owner mismatch: $rel. Use the account that owns SiteBuilder.");
+        }
+    }
+    return $file;
+}
+function checkPhp(string $name, string $contents): void {
+    if (!str_ends_with($name, '.php')) return;
+    demand($contents !== '', "Empty PHP file: $name");
+    // Parse using the actual CLI, without executing the submitted code.
+    $in = tmpfile();
+    demand($in && fwrite($in, $contents) === strlen($contents), 'Cannot create private lint input.');
+    rewind($in);
+    $proc = proc_open([PHP_BINARY, '-n', '-d', 'short_open_tag=1', '-d', 'display_errors=1', '-l'],
+        [0 => $in, 1 => ['pipe','w'], 2 => ['redirect',1]], $pipes);
+    demand(is_resource($proc), "Cannot start PHP lint for $name");
+    $out = stream_get_contents($pipes[1]);
+    fclose($pipes[1]);
+    fclose($in);
+    $rc = proc_close($proc);
+    demand($rc === 0, "PHP lint failed: $name: " . substr(trim($out), 0, 400));
+}
+function privateDir(string $dir, bool $create): void {
+    if (!existsAt($dir) && $create) mkdir($dir, 0700);
+    demand(!is_link($dir) && is_dir($dir) && realpath($dir) === $dir &&
+        (fileperms($dir) & 0077) === 0 && is_writable($dir), "Need a private writable directory (0700): $dir");
+    if (function_exists('posix_geteuid')) demand(fileowner($dir) === posix_geteuid(), "Unexpected owner: $dir");
+}
+function saveRecord(string $base, array $m): void {
+    $text = json_encode($m, JSON_PRETTY_PRINT|JSON_UNESCAPED_SLASHES|JSON_THROW_ON_ERROR);
+    $p = $base . '/manifest.json';
+    $tmp = $base . '/manifest-' . bin2hex(random_bytes(6)) . '.tmp';
+    try {
+        demand(file_put_contents($tmp, $text) === strlen($text), 'Cannot save release journal.');
+        rename($tmp, $p);
+    } finally { if (is_file($tmp)) @unlink($tmp); }
+}
+function record(string $dir, string $root): array {
+    privateDir($dir, false);
+    $p = $dir . '/manifest.json';
+    demand(is_file($p) && !is_link($p), 'Release journal missing: ' . basename($dir));
+    $m = json_decode(file_get_contents($p), true, 512, JSON_THROW_ON_ERROR);
+    demand($m['target'] === $root && $m['id'] === basename($dir), 'Release is for another project.');
+    return $m;
+}
+function activeRelease(string $store, string $root, bool $show): ?array {
+    if (!existsAt($store)) return null;
+    privateDir($store, false);
+    $dirs = glob($store . '/*', GLOB_ONLYDIR);
+    rsort($dirs, SORT_STRING);
+    $latest = null;
+    foreach ($dirs as $dir) {
+        if (!preg_match('/^\d{8}T\d{6}Z-[a-f0-9]{8}$/D', basename($dir))) continue;
+        $m = record($dir, $root);
+        if ($show) line($m['id'] . '  ' . $m['state'] . '  files=' . count($m['changes']));
+        if ($latest === null && in_array($m['state'], ['applied','applying','restoring'], true)) $latest = $m;
+    }
+    return $latest;
+}
+function fileMeta(string $file): array {
+    $st = stat($file);
+    return ['mode'=>$st['mode'] & 0777, 'uid'=>$st['uid'], 'gid'=>$st['gid']];
+}
+// A file appears at its final path only when fully written and verified.
+function replaceFile(string $file, string $data, ?string $before, string $after, ?array $meta): void {
+    $tmp = dirname($file) . '/.sb-' . bin2hex(random_bytes(10)) . '.tmp';
+    $handle = fopen($tmp, 'xb');
+    demand($handle !== false, "Cannot stage $file");
+    try {
+        try {
+            demand(fwrite($handle, $data) === strlen($data) && fflush($handle), "Incomplete write: $file");
+            if (function_exists('fsync')) demand(fsync($handle), "Sync failed: $file");
+        } finally { fclose($handle); }
+        if ($meta !== null) {
+            if (fileowner($tmp) !== $meta['uid']) chown($tmp, $meta['uid']);
+            if (filegroup($tmp) !== $meta['gid']) chgrp($tmp, $meta['gid']);
+        }
+        chmod($tmp, $meta['mode'] ?? 0644);
+        demand(signature($tmp) === $after, "Staging hash mismatch: $file");
+        demand(signature($file) === $before, "Concurrent file change: $file");
+        rename($tmp, $file);
+        demand(signature($file) === $after, "Final hash mismatch: $file");
+    } finally { if (is_file($tmp)) @unlink($tmp); }
+}
+function restore(string $root, string $store, array $m, bool $auto): void {
+    $dir = "$store/" . $m['id'];
+    $todo = [];
+    // Check ALL current hashes and backups before reverting the first file.
+    foreach (array_reverse($m['changes'], true) as $p => $change) {
+        $file = destination($root, $p);
+        $hash = signature($file);
+        if ($hash === $change['old'] && $m['state'] !== 'applied') continue;
+        demand($hash === $change['new'], "File changed separately; rollback stopped: $p");
+        if ($change['old'] !== null) {
+            demand(signature("$dir/" . $change['old']) === $change['old'], "Backup mismatch: $p");
+        }
+        $todo[$p] = $change;
+    }
+    $m['state'] = 'restoring';
+    saveRecord($dir, $m);
+    foreach ($todo as $p => $c) {
+        $file = destination($root, $p);
+        if ($c['old'] === null) {
+            demand(signature($file) === $c['new'], "File changed separately: $p");
+            unlink($file);
+        } else {
+            replaceFile($file, file_get_contents("$dir/" . $c['old']), $c['new'], $c['old'], $c['meta']);
+        }
+    }
+    $m['state'] = $auto ? 'auto-reverted' : 'rolled-back';
+    saveRecord($dir, $m);
+    line('RESTORED ' . $m['id'] . ' files=' . count($todo));
+}
+function executeDeployment(array $job): void {
+    $ssh = preg_split('/\s+/', trim((string)getenv('SSH_CONNECTION')));
+    demand(($ssh[2] ?? '') === $job['testIP'], 'Not the test SSH endpoint specified in the local config.');
+    $root = $job['target'];
+    demand(preg_match('~^(?:/[A-Za-z0-9_][A-Za-z0-9._-]*)+/local/sitebuilder$~D', $root) &&
+        realpath($root) === $root && is_dir($root) && !is_link($root),
+        'Expected existing, non-symlinked .../local/sitebuilder: ' . $root);
+    $doc = dirname($root, 2);
+    $homeDir = realpath((string)getenv('HOME'));
+    demand(getenv('HOME') && $homeDir && $homeDir !== '/' && !str_starts_with($homeDir . '/', $doc . '/'),
+        'SSH account needs a private home outside the document root.');
+    $store = $homeDir . '/.sitebuilder-test-' . substr(hash('sha256', $root), 0, 12);
+    $operation = $job['action'];
+    $lock = fopen($root, 'r');
+    demand($lock && flock($lock, LOCK_EX | LOCK_NB), 'Another deployment is in progress.');
+    line('Test: ' . $job['testIP'] . '  PHP ' . PHP_VERSION . '  ' . $root);
+    line('Backups: ' . $store);
+    $latest = activeRelease($store, $root, $operation === 'history');
+    if ($operation === 'history') {
+        line('Latest active: ' . ($latest['id'] ?? 'none'));
+        return;
+    }
+    if ($operation === 'rollback') {
+        demand($latest && $job['release'] === $latest['id'], 'Only the latest active ID can be rolled back.');
+        restore($root, $store, $latest, false);
+        return;
+    }
+    demand(!$latest || $latest['state'] === 'applied',
+        'Interrupted release. Run History and Rollback first.');
+    demand(in_array($operation, ['check','plan','deploy'], true), 'Unknown action.');
+    foreach (['/bitrix/modules/main/include/prolog_before.php','/local/php_interface/lib/pg_master.php',
+              '/local/sitebuilder/index.php','/local/sitebuilder/lib/auth.php','/local/sitebuilder/config/auth.php'] as $required) {
+        demand(is_file($doc . $required) && is_readable($doc . $required), "Missing or unreadable: $required");
+    }
+    demand(is_writable($root) && is_writable($homeDir), 'SSH account needs write access to SiteBuilder and its own home.');
+    demand(function_exists('proc_open'), 'PHP CLI proc_open is required for lint.');
+    if ($operation === 'check') {
+        checkPhp('index.php', file_get_contents($root . '/index.php'));
+        line('CHECK OK. Existing portal, base path, home and PHP lint verified.');
+        line('config/auth.local.php: ' . (is_file($root . '/config/auth.local.php') ? 'present' : 'absent; using existing config/auth.php'));
+        return;
+    }
+    demand(!empty($job['files']) && count($job['files']) <= 3000, 'Invalid file count.');
+    $updates = [];
+    $pending = [];
+    $bytes = 0;
+    $backupBytes = 0;
+    foreach ($job['files'] as $p => $f) {
+        $path = destination($root, $p);
+        $data = base64_decode($f['data'], true);
+        demand(is_string($data) && hash('sha256', $data) === $f['hash'], "Payload hash mismatch: $p");
+        $bytes += strlen($data);
+        demand(strlen($data) <= 16777216 && $bytes <= 33554432, 'Archive size limit.');
+        $old = signature($path);
+        if ($old === $f['hash']) continue;
+        if ($old !== null) $backupBytes += filesize($path);
+        checkPhp($p, $data);
+        $updates[$p] = ['old'=>$old, 'new'=>$f['hash'], 'meta'=>$old === null ? null : fileMeta($path)];
+        $pending[$p] = $data;
+    }
+    // Deliver dependencies first; publish entry points and cache-busting views last.
+    $priority = static function(string $p) use (&$updates): int {
+        if ($updates[$p]['old'] === null) return 0;
+        if (str_starts_with($p, 'lib/') || str_contains($p, '/lib/')) return 1;
+        if (str_starts_with($p, 'views/') || !str_contains($p, '/')) return 3;
+        return 2;
+    };
+    $paths = array_keys($updates);
+    usort($paths, static fn($a,$b) => [$priority($a), $a] <=> [$priority($b), $b]);
+    $ordered = [];
+    foreach ($paths as $p) {
+        $ordered[$p] = $updates[$p];
+        line(($updates[$p]['old'] === null ? 'ADD    ' : 'UPDATE ') . $p);
+    }
+    line('Changed: ' . count($ordered) . '  Unchanged: ' . (count($job['files']) - count($ordered)));
+    if (!$ordered) { line('No changes.'); return; }
+    demand(disk_free_space($homeDir) > $backupBytes + 1048576 && disk_free_space($root) > $bytes + $backupBytes + 1048576, 'Insufficient disk space.');
+    if ($operation === 'plan') { line('PLAN ONLY. No site files were changed.'); return; }
+
+    privateDir($store, true);
+    // Keep active release IDs monotonic, even for two deploys within one second.
+    $now = time();
+    if ($latest) {
+        $prev = DateTimeImmutable::createFromFormat('!Ymd\THis\Z', substr($latest['id'], 0, 16), new DateTimeZone('UTC'));
+        $now = max($now, $prev->getTimestamp() + 1);
+    }
+    $id = gmdate('Ymd\THis\Z', $now) . '-' . bin2hex(random_bytes(4));
+    $dir = "$store/$id";
+    $temp = "$store/.pending-$id";
+    $m = ['id'=>$id, 'target'=>$root, 'state'=>'applying', 'changes'=>$ordered];
+    mkdir($temp, 0700);
+    foreach ($ordered as $p => $c) {
+        if ($c['old'] === null) continue;
+        $backup = "$temp/" . $c['old'];
+        if (!is_file($backup)) {
+            copy("$root/$p", $backup);
+            chmod($backup, 0600);
+        }
+        demand(signature($backup) === $c['old'], "Backup verification failed: $p");
+    }
+    saveRecord($temp, $m);
+    rename($temp, $dir);
+    line('Release: ' . $id);
+    try {
+        foreach ($ordered as $p => $c) {
+            $file = destination($root, $p, true);
+            replaceFile($file, $pending[$p], $c['old'], $c['new'], $c['meta']);
+        }
+        $m['state'] = 'applied';
+        saveRecord($dir, $m);
+    } catch (Throwable $e) {
+        line('Write failed; reverting release ' . $id);
+        $m['state'] = 'applying';
+        try { restore($root, $store, $m, true); }
+        catch (Throwable $recovery) {
+            line('RESTORE INCOMPLETE: ' . $recovery->getMessage() . '. Check History: ' . $id);
+        }
+        throw $e;
+    }
+    line('DEPLOYED ' . $id . '  Verified files: ' . count($ordered));
+}
+try {
+    $job = json_decode(base64_decode('__SB_PAYLOAD__', true), true, 16, JSON_THROW_ON_ERROR);
+    executeDeployment($job);
+    line('SB_OK:' . $job['nonce']);
+} catch (Throwable $e) {
+    line('ERROR: ' . $e->getMessage());
+    exit(1);
+}

@@ -1,0 +1,9 @@
+{
+    "TestIPv4": "",
+    "SshUser": "",
+    "Port": 22,
+    "RemotePath": "",
+    "IdentityFile": "",
+    "Php": "php",
+    "Source": ""
+}
