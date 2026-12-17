@@ -10,16 +10,24 @@ param(
     [int]$Port,
     [string]$Php,
     [string]$Release,
-    [string]$Config = (Join-Path $PSScriptRoot 'test.local.json'),
+    [ValidateNotNullOrEmpty()][string]$Config,
     [switch]$Unattended
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
+
+# Resolve paths after parameter binding; Windows PowerShell can expose an
+# empty script root while evaluating default parameter expressions.
+$deployDir = [IO.Path]::GetDirectoryName($MyInvocation.MyCommand.Path)
+if (!$PSBoundParameters.ContainsKey('Config')) {
+    $Config = Join-Path $deployDir 'test.local.json'
+}
+if (!(Test-Path -LiteralPath $Config -PathType Leaf)) {
+    throw "Config not found: $Config"
+}
 $settings = @{}
-if (Test-Path -LiteralPath $Config -PathType Leaf) {
-    $local = Get-Content -Raw -Encoding UTF8 -LiteralPath $Config | ConvertFrom-Json
-    foreach ($prop in $local.PSObject.Properties) { $settings[$prop.Name] = $prop.Value }
-} elseif ($PSBoundParameters.ContainsKey('Config')) { throw "Config not found: $Config" }
+$local = Get-Content -Raw -Encoding UTF8 -LiteralPath $Config | ConvertFrom-Json
+foreach ($prop in $local.PSObject.Properties) { $settings[$prop.Name] = $prop.Value }
 $serverIP = [string]$settings['TestIPv4']
 $ip = $null
 if ($serverIP -cnotmatch '^(?:10\.|192\.168\.|172\.(?:1[6-9]|2[0-9]|3[01])\.)' -or
@@ -150,7 +158,7 @@ function Read-Zip([string]$Path) {
 if ($Action -in @('Deploy','Plan')) {
     if (!$Source) { $Source = $settings['Source'] }
     if (!$Source) {
-        $root = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../..'))
+        $root = [IO.Path]::GetFullPath((Join-Path $deployDir '../..'))
         if ((Test-Path -LiteralPath (Join-Path $root 'lib/auth.php')) -and (Test-Path -LiteralPath (Join-Path $root 'router.php'))) {
             $Source = $root
         } else { throw 'Specify -Source path to a SiteBuilder folder or ZIP.' }
@@ -175,7 +183,7 @@ $job = @{
 }
 $jobBytes = [Text.Encoding]::UTF8.GetBytes(($job | ConvertTo-Json -Compress -Depth 6))
 $payload = [Convert]::ToBase64String($jobBytes)
-$helper = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'remote.php.txt'), [Text.Encoding]::UTF8)
+$helper = [IO.File]::ReadAllText((Join-Path $deployDir 'remote.php.txt'), [Text.Encoding]::UTF8)
 if (!$helper.StartsWith('<?php') -or !$helper.Contains('__SB_PAYLOAD__') -or $helper -match '[^\x00-\x7F]') { throw 'Invalid remote.php.txt' }
 $program = $helper.Replace('__SB_PAYLOAD__', $payload)
 Write-Host ("{0} -> {1}@{2}:{3} : {4}" -f $Action,$SshUser,$serverIP,$Port,$RemotePath)
