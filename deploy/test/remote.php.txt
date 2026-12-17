@@ -1,5 +1,5 @@
 <?php
-// This helper travels on stdin. It is not a web endpoint.
+// CLI only. The optional installed worker has its own fixed server-side policy.
 if (PHP_SAPI !== 'cli' || PHP_OS_FAMILY !== 'Linux' || PHP_VERSION_ID < 80100) {
     exit("ERROR: Linux with PHP CLI 8.1+ is required.\n");
 }
@@ -124,7 +124,8 @@ function accessInfo(string $path): string {
 // Check effective access without creating a test file in the document root.
 function checkAccess(string $root, string $home, bool $verbose): void {
     $errors = [];
-    foreach (['SiteBuilder' => $root, 'Home' => $home] as $label => $path) {
+    $storage = defined('SB_BXWEB') ? 'BackupDir' : 'Home';
+    foreach (['SiteBuilder' => $root, $storage => $home] as $label => $path) {
         $write = is_writable($path);
         $search = is_executable($path);
         if ($verbose || !$write || !$search) {
@@ -195,16 +196,35 @@ function restore(string $root, string $store, array $m, bool $auto): void {
     line('RESTORED ' . $m['id'] . ' files=' . count($todo));
 }
 function executeDeployment(array $job): void {
-    $ssh = preg_split('/\s+/', trim((string)getenv('SSH_CONNECTION')));
-    demand(($ssh[2] ?? '') === $job['testIP'], 'Not the test SSH endpoint specified in the local config.');
+    if (defined('SB_BXWEB')) {
+        // The SSH session also checks its endpoint before invoking sudo. sudo
+        // normally drops SSH_CONNECTION, so use the installed pins here.
+        demand($job['testIP'] === SB_BXWEB['ip'] && $job['target'] === SB_BXWEB['root'],
+            'This worker is pinned to a different test address or project.');
+        demand(getenv('SUDO_USER') === SB_BXWEB['login'], 'Unexpected SSH account for this worker.');
+        demand(function_exists('posix_geteuid') && function_exists('posix_getpwnam') &&
+            posix_geteuid() !== 0 && posix_geteuid() === (posix_getpwnam('bxweb')['uid'] ?? null),
+            'Worker must run as bxweb using sudo and PHP CLI with POSIX.');
+    } else {
+        $ssh = preg_split('/\s+/', trim((string)getenv('SSH_CONNECTION')));
+        demand(($ssh[2] ?? '') === $job['testIP'], 'Not the test SSH endpoint specified in the local config.');
+    }
     $root = $job['target'];
     demand(preg_match('~^(?:/[A-Za-z0-9_][A-Za-z0-9._-]*)+/local/sitebuilder$~D', $root) &&
         realpath($root) === $root && is_dir($root) && !is_link($root),
         'Expected existing, non-symlinked .../local/sitebuilder: ' . $root);
     $doc = dirname($root, 2);
-    $homeDir = realpath((string)getenv('HOME'));
-    demand(getenv('HOME') && $homeDir && $homeDir !== '/' && !str_starts_with($homeDir . '/', $doc . '/'),
-        'SSH account needs a private home outside the document root.');
+    if (defined('SB_BXWEB')) {
+        $homeDir = '/var/lib/sitebuilder-test';
+        privateDir($homeDir, false);
+        demand(fileowner($root) === posix_geteuid(), 'Expected SiteBuilder to be owned by bxweb.');
+        line('Worker: bxweb (SSH: ' . SB_BXWEB['login'] . ')');
+    } else {
+        $homeDir = realpath((string)getenv('HOME'));
+        demand(getenv('HOME') && $homeDir, 'SSH account needs an existing home directory.');
+    }
+    demand($homeDir !== '/' && !str_starts_with($homeDir . '/', $doc . '/'),
+        'Backup directory must be outside the document root.');
     $store = $homeDir . '/.sitebuilder-test-' . substr(hash('sha256', $root), 0, 12);
     $operation = $job['action'];
     $lock = fopen($root, 'r');
@@ -232,7 +252,7 @@ function executeDeployment(array $job): void {
     demand(function_exists('proc_open'), 'PHP CLI proc_open is required for lint.');
     if ($operation === 'check') {
         checkPhp('index.php', file_get_contents($root . '/index.php'));
-        line('CHECK OK. Existing portal, base path, home and PHP lint verified.');
+        line('CHECK OK. Existing portal, base path, backup location and PHP lint verified.');
         line('config/auth.local.php: ' . (is_file($root . '/config/auth.local.php') ? 'present' : 'absent; using existing config/auth.php'));
         return;
     }
@@ -316,7 +336,18 @@ function executeDeployment(array $job): void {
     line('DEPLOYED ' . $id . '  Verified files: ' . count($ordered));
 }
 try {
-    $job = json_decode(base64_decode('__SB_PAYLOAD__', true), true, 16, JSON_THROW_ON_ERROR);
+    if (defined('SB_BXWEB')) {
+        demand(($_SERVER['argc'] ?? 1) === 1, 'Worker takes no arguments.');
+        ini_set('memory_limit', '512M');
+        $body = stream_get_contents(STDIN, 64 * 1024 * 1024 + 1);
+        demand(is_string($body) && strlen($body) <= 64 * 1024 * 1024, 'Invalid job size.');
+        $job = json_decode($body, true, 16, JSON_THROW_ON_ERROR);
+        unset($body);
+        demand(is_array($job) && preg_match('/^[a-f0-9]{32}$/D', $job['nonce']) &&
+            is_array($job['files']), 'Invalid deployment request.');
+    } else {
+        $job = json_decode(base64_decode('__SB_PAYLOAD__', true), true, 16, JSON_THROW_ON_ERROR);
+    }
     executeDeployment($job);
     line('SB_OK:' . $job['nonce']);
 } catch (Throwable $e) {

@@ -2,7 +2,7 @@
 [CmdletBinding()]
 param(
     [Parameter(Position=0)][string]$Source,
-    [ValidateSet('Plan','Deploy','Check','History','Rollback')]
+    [ValidateSet('Plan','Deploy','Check','History','Rollback','SetupBxWeb')]
     [string]$Action = 'Plan',
     [string]$SshUser,
     [string]$RemotePath,
@@ -11,7 +11,8 @@ param(
     [string]$Php,
     [string]$Release,
     [ValidateNotNullOrEmpty()][string]$Config,
-    [switch]$Unattended
+    [switch]$Unattended,
+    [switch]$AsBxWeb
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -51,6 +52,10 @@ if ($Php -cnotmatch '^(?:/[A-Za-z0-9_][A-Za-z0-9_.-]*)*/?php(?:[0-9]+(?:\.[0-9]+
 if ($Release -and ($Action -ne 'Rollback' -or $Release -cnotmatch '^[0-9]{8}T[0-9]{6}Z-[a-f0-9]{8}$')) { throw 'Use -Release only with Rollback and a release ID from History.' }
 if ($Action -eq 'Rollback' -and !$Release) { throw 'First run -Action History. Specify the latest release with -Release ID.' }
 if ($Source -and $Action -notin @('Plan','Deploy')) { throw 'Source is only valid for Plan or Deploy.' }
+if ($Action -eq 'SetupBxWeb' -and $Unattended) { throw 'SetupBxWeb requires an interactive administrator.' }
+if ($settings.ContainsKey('AsBxWeb') -and $settings['AsBxWeb'] -isnot [bool]) { throw 'AsBxWeb must be a JSON boolean.' }
+if ($Action -eq 'SetupBxWeb' -or $settings['AsBxWeb'] -eq $true) { $AsBxWeb = $true }
+if ($AsBxWeb -and $Php -notin @('php','/usr/bin/php')) { throw 'The bxweb worker uses /usr/bin/php.' }
 
 $ssh = (Get-Command ssh -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
 $sshOptions = @('-T','-p',"$Port",'-o','ConnectTimeout=12','-o','ServerAliveInterval=20','-o','ServerAliveCountMax=3','-o','ClearAllForwardings=yes','-o','ForwardAgent=no','-o',"HostName=$serverIP")
@@ -182,14 +187,26 @@ $job = @{
     nonce = [guid]::NewGuid().ToString('N')
 }
 $jobBytes = [Text.Encoding]::UTF8.GetBytes(($job | ConvertTo-Json -Compress -Depth 6))
-$payload = [Convert]::ToBase64String($jobBytes)
 $helper = [IO.File]::ReadAllText((Join-Path $deployDir 'remote.php.txt'), [Text.Encoding]::UTF8)
 if (!$helper.StartsWith('<?php') -or !$helper.Contains('__SB_PAYLOAD__') -or $helper -match '[^\x00-\x7F]') { throw 'Invalid remote.php.txt' }
-$program = $helper.Replace('__SB_PAYLOAD__', $payload)
 Write-Host ("{0} -> {1}@{2}:{3} : {4}" -f $Action,$SshUser,$serverIP,$Port,$RemotePath)
+$OutputEncoding = [Text.Encoding]::ASCII
+if ($AsBxWeb) {
+    $phase = 'run'
+    if ($Action -eq 'SetupBxWeb') {
+        $phase = 'setup'
+        $pin = [ordered]@{ ip = $serverIP; root = $RemotePath; login = $SshUser }
+        $encodedPin = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes(($pin | ConvertTo-Json -Compress)))
+        $header = "#!/usr/bin/php`n<?php`n// SiteBuilder test worker v1`ndefine('SB_BXWEB', json_decode(base64_decode('$encodedPin'), true, 4, JSON_THROW_ON_ERROR));`n"
+        $jobBytes = [Text.Encoding]::ASCII.GetBytes($header + $helper.Substring(5).Replace("`r`n","`n"))
+    }
+    & (Join-Path $deployDir 'invoke-bxweb.ps1') -SshExe $ssh -Options $sshOptions -Login "$SshUser@$serverIP" -ServerIP $serverIP -Root $RemotePath -Phase $phase -Nonce $job.nonce -Bytes $jobBytes -Batch:$Unattended
+    exit $LASTEXITCODE
+}
+$payload = [Convert]::ToBase64String($jobBytes)
+$program = $helper.Replace('__SB_PAYLOAD__', $payload)
 # A single ASCII stdin stream works with Windows PowerShell 5.1 and PowerShell 7.
 # The payload is data, never a shell parameter. No temp script is installed on the server.
-$OutputEncoding = [Text.Encoding]::ASCII
 $expected = 'SB_OK:' + $job.nonce
 $seen = $false
 $program | & $ssh @sshOptions "$SshUser@$serverIP" "$Php -d display_errors=stderr -d log_errors=0 -d memory_limit=512M" | ForEach-Object {

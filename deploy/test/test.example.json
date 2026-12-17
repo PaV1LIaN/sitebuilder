@@ -1,6 +1,7 @@
 {
     "TestIPv4": "",
     "SshUser": "",
+    "AsBxWeb": false,
     "Port": 22,
     "RemotePath": "",
     "IdentityFile": "",
