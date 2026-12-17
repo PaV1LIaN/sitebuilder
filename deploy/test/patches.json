@@ -1,0 +1,67 @@
+{
+  "commit": "c8f7536dbfda03fd6e221fa92409c72ac10233e5",
+  "Guest": [
+    {
+      "file": "router.php",
+      "before": "add88a4cbc4bf91d5692aee9f3e9aae29436f4654003b0dd545487c7f5e69152",
+      "after": "68a9462ae13c246791253eb50e12ce245e7e10d9fe4710301da4f429443992d7"
+    }
+  ],
+  "Disk": [
+    {
+      "file": "components/disk/lib/DiskUpload.php",
+      "before": "-",
+      "after": "984d80028183eb72aef7d6cc79324740d09c6ad0464d90efc320746fd27ea043"
+    },
+    {
+      "file": "assets/admin/editor/30-blocks.js",
+      "before": "9b14f3c57222955712e7418008940d2074d35217f19e9fdf95eba1085e27756d",
+      "after": "c4107096bc514f20652226c940d7de4dd386c0cdfe7d2c7a51e99b414f5be871"
+    },
+    {
+      "file": "components/disk/actions/save_settings.php",
+      "before": "f7110434e4e2967c3143cd1df6c776fb3b1c5c761580137d0628100f75fff675",
+      "after": "bbaf31ce07643c4f73ac8ec9083cc39c3b838a577434d2f937b5b17768e593d9"
+    },
+    {
+      "file": "components/disk/actions/upload.php",
+      "before": "0337609ff07a8ce063a0fb125aa530fe79d585ed80c444251cb4a1125fbd6f6f",
+      "after": "b9e30302fe19dc854afe132119f203695e310b5a032c3d17a43d8e2e7b1871bc"
+    },
+    {
+      "file": "components/disk/api.php",
+      "before": "9ac3ff0a138914180dcbe3f2d4c2287bf7bf6194751f84796128fd1e35d45dc7",
+      "after": "f868fe39b9095674c5e64aa90074d97066008911581bc3490d8ee7ef1838568e"
+    },
+    {
+      "file": "components/disk/lib/DiskNameSanitizer.php",
+      "before": "d96e451b34b6c3d9f4b3eb71ddf239a7c71f968c3241bef91e8c6a99f378189f",
+      "after": "7e34f60adf5b67f05b2f1b74b7f4b85e665180ef7e8311f6e5d7dca5e5ba8235"
+    },
+    {
+      "file": "components/disk/lib/DiskSitebuilderBridge.php",
+      "before": "93b10dce946ef0c327fb7ac37bac1c9941b8f3b27dbe35b9f3fe051bc571f52a",
+      "after": "e32d58981ac44366203f374aff0f40f2d61189b76d094945bce396d26e29c629"
+    },
+    {
+      "file": "components/disk/script.js",
+      "before": "b7205a0ea16c08bc506d48b5fc94b355f8f3e9f33ac9e7e8abf8fdde9fa5b01f",
+      "after": "f797baa02685e7191af43704bf789d7c619169fca4e059fc38c83fa501677786"
+    },
+    {
+      "file": "components/disk/template.php",
+      "before": "1d681af8223fb2c5d735b615ca062554fc828667164a4f8e243b20229b9547c2",
+      "after": "59cfecb9687c8c5dbca81e0c23b9d579049339c7077283b611927395606205a5"
+    },
+    {
+      "file": "editor.php",
+      "before": "849353c23e94339d46d936b6f77957c05112e4082ed19babcdef76e12d1912a8",
+      "after": "723439d4778675c7a5eb3588e20951721540aabf4bb9d5a7107bb3d0d2e0dba0"
+    },
+    {
+      "file": "views/layout/public_page.php",
+      "before": "ddc781910d522641548e4b6ccb7f3ee8e0c494dced5a14272cfb1cb71271310e",
+      "after": "1f1c1dbe949815a333d5f1ded8b0ddffbd2fe1b2cd0a53c31280eb31ad35b80d"
+    }
+  ]
+}
