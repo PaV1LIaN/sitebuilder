@@ -11,6 +11,7 @@ nonce=$4
 digest=$5
 inline=$6
 mode=$7
+guard=${8:--}
 worker=/usr/local/sbin/sitebuilder-test
 store=/var/lib/sitebuilder-test
 
@@ -69,6 +70,25 @@ if [[ $action == setup ]]; then
 fi
 
 [[ $action == run && -f $worker && ! -L $worker && $(stat -c '%U:%G:%a' "$worker") == root:root:755 ]] || die 'Install the worker with -Action SetupBxWeb first.'
+if [[ $guard != - ]]; then
+    # Check before both Plan and Deploy. The worker independently verifies
+    # current files and protects against edits during the replacement itself.
+    rules=$(printf '%s' "$guard" | base64 -d) || die 'Invalid patch manifest.'
+    while read -r name before after; do
+        [[ $name =~ ^[a-zA-Z0-9_][a-zA-Z0-9_./-]*$ && $name != *..* &&
+           $before =~ ^(-|[0-9a-f]{64})$ && $after =~ ^[0-9a-f]{64}$ ]] || die 'Invalid patch entry.'
+        path="$root/$name"
+        [[ ! -L $path && $(realpath -m -- "$path") == "$path" ]] || die "Unsafe target: $name"
+        current=-
+        if [[ -e $path ]]; then
+            [[ -f $path && -r $path ]] || die "Cannot verify file: $name"
+            current=$(sha256sum < "$path")
+            current=${current%% *}
+        fi
+        [[ $current == "$before" || $current == "$after" ]] || die "Version conflict: $name (sha256=$current). No patch applied."
+    done <<< "$rules"
+    echo 'Patch base verified.'
+fi
 options=()
 if [[ $mode == batch ]]; then options+=(-n); fi
 # The SSH login opens its own private file; sudo reads passwords from the tty.

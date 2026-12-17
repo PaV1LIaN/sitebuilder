@@ -12,7 +12,8 @@ param(
     [string]$Release,
     [ValidateNotNullOrEmpty()][string]$Config,
     [switch]$Unattended,
-    [switch]$AsBxWeb
+    [switch]$AsBxWeb,
+    [ValidateSet('Guest','Disk')][string]$Patch
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -56,6 +57,9 @@ if ($Action -eq 'SetupBxWeb' -and $Unattended) { throw 'SetupBxWeb requires an i
 if ($settings.ContainsKey('AsBxWeb') -and $settings['AsBxWeb'] -isnot [bool]) { throw 'AsBxWeb must be a JSON boolean.' }
 if ($Action -eq 'SetupBxWeb' -or $settings['AsBxWeb'] -eq $true) { $AsBxWeb = $true }
 if ($AsBxWeb -and $Php -notin @('php','/usr/bin/php')) { throw 'The bxweb worker uses /usr/bin/php.' }
+if ($Patch -and (!$AsBxWeb -or $Action -notin @('Plan','Deploy') -or $PSBoundParameters.ContainsKey('Source'))) {
+    throw 'Use -Patch with -AsBxWeb and Plan or Deploy, without -Source.'
+}
 
 $ssh = (Get-Command ssh -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
 $sshOptions = @('-T','-p',"$Port",'-o','ConnectTimeout=12','-o','ServerAliveInterval=20','-o','ServerAliveCountMax=3','-o','ClearAllForwardings=yes','-o','ForwardAgent=no','-o',"HostName=$serverIP")
@@ -160,7 +164,47 @@ function Read-Zip([string]$Path) {
     } finally { $zip.Dispose() }
 }
 
-if ($Action -in @('Deploy','Plan')) {
+$guard = '-'
+if ($Patch) {
+    # Pin the reviewed hotfix instead of depending on the checked-out branch or Source.
+    $manifest = Get-Content -Raw -Encoding UTF8 -LiteralPath (Join-Path $deployDir 'patches.json') | ConvertFrom-Json
+    $commit = [string]$manifest.commit
+    $entries = @($manifest.$Patch)
+    if ($commit -cnotmatch '^[a-f0-9]{40}\z' -or !$entries.Count) { throw 'Invalid patch manifest.' }
+    $paths = @()
+    $rules = @()
+    foreach ($entry in $entries) {
+        $name = [string]$entry.file
+        Assert-Path $name
+        if ($name -cnotmatch '^[A-Za-z0-9_][A-Za-z0-9_./-]*\z' -or !(Is-Code $name) -or $name -in $paths -or
+            $entry.before -cnotmatch '^(-|[0-9a-f]{64})\z' -or $entry.after -cnotmatch '^[0-9a-f]{64}\z') {
+            throw "Invalid patch rule: $name"
+        }
+        $paths += $name
+        $rules += "$name $($entry.before) $($entry.after)"
+    }
+    $repo = [IO.Path]::GetFullPath((Join-Path $deployDir '../..'))
+    $git = (Get-Command git -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
+    & $git -C $repo rev-parse --verify --quiet "$commit^{commit}" | Out-Null
+    if ($LASTEXITCODE -ne 0) {
+        & $git -C $repo fetch --no-tags origin $commit
+        if ($LASTEXITCODE -ne 0) { throw 'Cannot fetch the pinned patch commit from origin.' }
+    }
+    $archive = [IO.Path]::GetTempFileName()
+    try {
+        & $git -C $repo -c core.autocrlf=false -c core.eol=lf archive --format=zip "--output=$archive" $commit -- @paths
+        if ($LASTEXITCODE -ne 0) { throw 'Cannot build the patch from Git.' }
+        Read-Zip $archive
+    } finally { Remove-Item -LiteralPath $archive -Force }
+    if ($bundle.Count -ne $entries.Count) { throw 'Unexpected patch file count.' }
+    foreach ($entry in $entries) {
+        if (!$bundle.Contains($entry.file) -or $bundle[$entry.file].hash -cne $entry.after) {
+            throw "Patch content mismatch: $($entry.file)"
+        }
+    }
+    $guard = [Convert]::ToBase64String([Text.Encoding]::ASCII.GetBytes(($rules -join "`n") + "`n"))
+    Write-Host ("Patch {0} @ {1}: {2} file(s)." -f $Patch,$commit.Substring(0,7),$bundle.Count)
+} elseif ($Action -in @('Deploy','Plan')) {
     if (!$Source) { $Source = $settings['Source'] }
     if (!$Source) {
         $root = [IO.Path]::GetFullPath((Join-Path $deployDir '../..'))
@@ -200,7 +244,7 @@ if ($AsBxWeb) {
         $header = "#!/usr/bin/php`n<?php`n// SiteBuilder test worker v1`ndefine('SB_BXWEB', json_decode(base64_decode('$encodedPin'), true, 4, JSON_THROW_ON_ERROR));`n"
         $jobBytes = [Text.Encoding]::ASCII.GetBytes($header + $helper.Substring(5).Replace("`r`n","`n"))
     }
-    & (Join-Path $deployDir 'invoke-bxweb.ps1') -SshExe $ssh -Options $sshOptions -Login "$SshUser@$serverIP" -ServerIP $serverIP -Root $RemotePath -Phase $phase -Nonce $job.nonce -Bytes $jobBytes -Batch:$Unattended
+    & (Join-Path $deployDir 'invoke-bxweb.ps1') -SshExe $ssh -Options $sshOptions -Login "$SshUser@$serverIP" -ServerIP $serverIP -Root $RemotePath -Phase $phase -Nonce $job.nonce -Bytes $jobBytes -Batch:$Unattended -Guard $guard
     exit $LASTEXITCODE
 }
 $payload = [Convert]::ToBase64String($jobBytes)
