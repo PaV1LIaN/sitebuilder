@@ -114,6 +114,36 @@ function fileMeta(string $file): array {
     $st = stat($file);
     return ['mode'=>$st['mode'] & 0777, 'uid'=>$st['uid'], 'gid'=>$st['gid']];
 }
+function accessInfo(string $path): string {
+    $st = stat($path);
+    $user = function_exists('posix_getpwuid') ? @posix_getpwuid($st['uid']) : false;
+    $group = function_exists('posix_getgrgid') ? @posix_getgrgid($st['gid']) : false;
+    return sprintf('owner=%s group=%s mode=%04o', $user['name'] ?? $st['uid'],
+        $group['name'] ?? $st['gid'], $st['mode'] & 07777);
+}
+// Check effective access without creating a test file in the document root.
+function checkAccess(string $root, string $home, bool $verbose): void {
+    $errors = [];
+    foreach (['SiteBuilder' => $root, 'Home' => $home] as $label => $path) {
+        $write = is_writable($path);
+        $search = is_executable($path);
+        if ($verbose || !$write || !$search) {
+            line("Access [$label] $path  write=" . ($write ? 'yes' : 'NO') .
+                ' search=' . ($search ? 'yes' : 'NO') . ' ' . accessInfo($path));
+        }
+        if (!$write) $errors[] = "No write access to $label: $path";
+        if (!$search) $errors[] = "No search access to $label: $path";
+    }
+    if ($verbose) {
+        foreach (['index.php', 'router.php'] as $name) {
+            $path = "$root/$name";
+            if (!is_link($path) && is_file($path)) {
+                line("Code [$name] " . accessInfo($path) . ' write=' . (is_writable($path) ? 'yes' : 'NO'));
+            }
+        }
+    }
+    demand(!$errors, implode('; ', $errors));
+}
 // A file appears at its final path only when fully written and verified.
 function replaceFile(string $file, string $data, ?string $before, string $after, ?array $meta): void {
     $tmp = dirname($file) . '/.sb-' . bin2hex(random_bytes(10)) . '.tmp';
@@ -198,7 +228,7 @@ function executeDeployment(array $job): void {
               '/local/sitebuilder/index.php','/local/sitebuilder/lib/auth.php','/local/sitebuilder/config/auth.php'] as $required) {
         demand(is_file($doc . $required) && is_readable($doc . $required), "Missing or unreadable: $required");
     }
-    demand(is_writable($root) && is_writable($homeDir), 'SSH account needs write access to SiteBuilder and its own home.');
+    checkAccess($root, $homeDir, $operation === 'check');
     demand(function_exists('proc_open'), 'PHP CLI proc_open is required for lint.');
     if ($operation === 'check') {
         checkPhp('index.php', file_get_contents($root . '/index.php'));

@@ -196,5 +196,9 @@ $program | & $ssh @sshOptions "$SshUser@$serverIP" "$Php -d display_errors=stder
     if ($_ -ceq $expected) { $seen = $true } else { Write-Host $_ }
 }
 if ($LASTEXITCODE -ne 0 -or !$seen) {
-    throw "Deployment not confirmed (ssh exit $LASTEXITCODE). Check -Action History before retrying."
+    if ($Action -in @('Deploy','Rollback')) {
+        throw "$Action not confirmed (ssh exit $LASTEXITCODE). Check -Action History before retrying."
+    }
+    Write-Host "$Action failed (ssh exit $LASTEXITCODE). See the error above." -ForegroundColor Red
+    exit 1
 }
